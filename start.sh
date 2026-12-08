@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Serve Qwen/Qwen4-35B-A3B-FP8 with TensorFold on port 8888 (accessible from any LAN).
+# Serve Qwen/Qwen4-35B-A3B-FP8 with TensorFold on port 8891 (accessible from any LAN).
 #
 # Usage: ./start.sh [restart] [extra tensorfold serve args]
-#   ./start.sh                         # start in background on 0.0.0.0:8888
+#   ./start.sh                         # start in background on 0.0.0.0:8891
 #   ./start.sh restart                 # stop, then start again
 #   ./start.sh restart --parallel 2 --context 65536
 #   DRY_RUN=1 ./start.sh               # print the docker command and exit
@@ -131,6 +131,10 @@ if [[ "${DFLASH:-1}" == "1" ]]; then
     DECODE_GRAPH=0
   fi
 fi
+
+# shellcheck source=scripts/park-peers.sh
+source ./scripts/park-peers.sh
+park_peers
 
 DOCKER_CMD=(
   docker run -d

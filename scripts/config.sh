@@ -35,7 +35,7 @@ MODEL_DIR="${MODEL_DIR:-}"
 STATE_DIR="${STATE_DIR:-./.state}"
 
 HOST="${HOST:-0.0.0.0}"
-PORT="${PORT:-8888}"
+PORT="${PORT:-8891}"
 
 CONTEXT="${CONTEXT:-524288}"  # 512K default; up to 1048576 (1M) supported
 KV_DTYPE="${KV_DTYPE:-fp8}"
@@ -90,3 +90,8 @@ die()  { printf '[%s] ERROR: %s\n' "$(date +%H:%M:%S)" "$*" >&2; exit 1; }
 # MEMORY_RESERVE_GIB stays at its default. The park token stays empty; this recipe is one process.
 export TF_PARK_BOOT="${TF_PARK_BOOT:-1}"
 export TF_PARK_TOKEN="${TF_PARK_TOKEN:-}"
+
+# One process on this Spark. The start handshake parks the other recipes (8888, 8889, 8890) first.
+export TF_PARK_HOLDER="${TF_PARK_HOLDER:-qwen}"
+export TF_PARK_NODES="${TF_PARK_NODES:-spark-sgta}"
+export TF_PARK_PEERS="${TF_PARK_PEERS:-}"
