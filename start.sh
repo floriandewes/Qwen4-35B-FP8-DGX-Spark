@@ -12,6 +12,9 @@ source ./scripts/config.sh
 
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-600}"
+# A parked boot answers /v1/models before the weights load. The smoke completion is
+# that load, about twenty minutes the first time, and the curl stays up until the reply.
+SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-2700}"
 MODE=start
 case "${1:-}" in
   restart) MODE=restart; shift ;;
@@ -268,3 +271,12 @@ until curl -sf --max-time 3 "$URL/v1/models" >/dev/null 2>&1; do
 done
 
 log "Ready! Model $(served_name) is serving at http://0.0.0.0:$PORT/v1"
+SERVED=$(served_name || echo "$SERVED_NAME")
+log "Smoke test: one chat completion (up to ${SMOKE_TIMEOUT}s; a parked boot loads weights on this request)"
+body="{\"model\": \"$SERVED\", \"max_tokens\": 16, \"temperature\": 0, \"messages\": [{\"role\": \"user\", \"content\": \"Reply with OK.\"}]}"
+if smoke=$(curl -s --max-time "$SMOKE_TIMEOUT" "$URL/v1/chat/completions" -H 'Content-Type: application/json' -d "$body" |
+           python3 -c 'import json,sys; r = json.load(sys.stdin); m = r["choices"][0]["message"]; c = (m.get("content") or m.get("reasoning") or m.get("reasoning_content") or "").strip(); assert c; print(repr(c[:40]) + ",", r["usage"]["completion_tokens"], "tokens")' 2>/dev/null); then
+  log "OK: $smoke"
+else
+  die "the smoke test request failed; the server is still running"
+fi
