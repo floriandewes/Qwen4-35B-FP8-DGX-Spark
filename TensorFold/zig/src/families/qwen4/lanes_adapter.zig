@@ -44,6 +44,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             return .{ .buffer = lane.slot.?.last, .offset = 0, .rows = 1, .width = l.e.c.vocab, .kind = .bf16 };
         }
         pub fn acquire(l: *Self, s: *L.Stream) !*Lane {
+            try l.e.unpark();
             if (!l.e.healthy()) return error.Qwen4EngineFailed;
             if (s.prompt_len == 0 or s.prompt_len > l.e.o.capacity or s.max_new > l.e.o.capacity - s.prompt_len) return error.Qwen4Context;
             if (s.images.len > 0 or s.embedding != null) return error.Qwen4TextOnly;

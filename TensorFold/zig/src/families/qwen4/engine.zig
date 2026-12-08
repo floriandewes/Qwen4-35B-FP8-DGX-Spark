@@ -34,6 +34,7 @@ pub fn Engine(comptime G: type) type {
         slots: []Slot = undefined,
         created: usize = 0,
         failed: std.atomic.Value(bool) = .init(false),
+        parked: bool = false, // boot: shapes and slots exist, tensors load on the first completion
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
             // A supplied backend may not transfer pending work into a new engine's cold teardown path.
             try b.drain();
@@ -59,11 +60,17 @@ pub fn Engine(comptime G: type) type {
             e.stage = .reader;
             const bytes = try Placed.measure(a, &e.reader, &e.c, p);
             e.plan = try admission.Plan.make(&e.c, G.kind, bytes, o, p);
-            e.weights = try Placed.open(a, b, &e.reader, &e.c, e.plan.weights, p);
-            e.stage = .weights;
-            e.model = try Model.init(a, &e.weights, p);
-            e.stage = .model;
-            if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            const boot_flag = std.c.getenv("TF_PARK_BOOT") orelse "";
+            if (std.mem.eql(u8, std.mem.span(boot_flag), "1")) {
+                e.parked = true;
+                std.log.info("rank park: booted parked; weights stay on disk until a completion", .{});
+            } else {
+                e.weights = try Placed.open(a, b, &e.reader, &e.c, e.plan.weights, p);
+                e.stage = .weights;
+                e.model = try Model.init(a, &e.weights, p);
+                e.stage = .model;
+                if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            }
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
             e.scratch = try Scratch.open(b, e.plan.scratch, e.plan.scratch);
@@ -95,8 +102,8 @@ pub fn Engine(comptime G: type) type {
             }
             if (e.atLeast(.scratch)) e.backend.release(e.scratch.buffer);
             if (e.atLeast(.gpu)) e.gpu.deinitDrained();
-            if (e.atLeast(.model)) e.model.deinit();
-            if (e.atLeast(.weights)) e.weights.deinitDrained();
+            if (!e.parked and e.atLeast(.model)) e.model.deinit();
+            if (!e.parked and e.atLeast(.weights)) e.weights.deinitDrained();
             if (e.atLeast(.reader)) e.reader.close();
             if (e.atLeast(.config)) e.c.deinit();
             if (e.atLeast(.text)) e.a.free(e.config_text);
@@ -132,8 +139,19 @@ pub fn Engine(comptime G: type) type {
             return error.Qwen4ForeignStream;
         }
         /// The callback queues draws of all verification rows before scratch can serve another shared round.
+        pub fn unpark(e: *Self) !void {
+            if (!e.parked) return;
+            var p: cfg.Problem = .{};
+            e.weights = try Placed.open(e.a, e.backend, &e.reader, &e.c, e.plan.weights, &p);
+            errdefer e.weights.deinitDrained();
+            e.model = try Model.init(e.a, &e.weights, &p);
+            if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            e.parked = false;
+            std.log.info("rank park: weights loaded for a completion", .{});
+        }
         pub fn forward(e: *Self, items: []const Segment, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
+            try e.unpark();
             var batch: Batch = .{ .items = items };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;

@@ -85,3 +85,8 @@ DFLASH_TAP="${DFLASH_TAP:-6}"
 log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 warn() { printf '[%s] WARN: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die()  { printf '[%s] ERROR: %s\n' "$(date +%H:%M:%S)" "$*" >&2; exit 1; }
+
+# Boot parked: the container listens with weights on disk. The first completion loads them.
+# MEMORY_RESERVE_GIB stays at its default. The park token stays empty; this recipe is one process.
+export TF_PARK_BOOT="${TF_PARK_BOOT:-1}"
+export TF_PARK_TOKEN="${TF_PARK_TOKEN:-}"
