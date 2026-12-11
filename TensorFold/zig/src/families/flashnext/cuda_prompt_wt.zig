@@ -164,6 +164,7 @@ pub const Store = struct {
     pub fn deinit(self: *Store) void {
         self.dropStaging();
         self.release();
+        self.dropCached();
         self.held.deinit(self.gpa);
         self.closeReleased();
         self.released.deinit(self.gpa);
@@ -185,19 +186,24 @@ pub const Store = struct {
         self.staging = null;
     }
 
-    /// A finished load: the pinned staging freed, borrowed planes released, every open shard closed.
+    /// A finished load: the pinned staging freed, borrowed planes released, pages dropped once, shards closed.
     pub fn loaded(self: *Store) void {
         self.dropStaging();
         self.release();
+        self.dropCached();
         self.closeReleased();
         self.closeFile();
     }
 
-    /// Borrowers expire here; their shards stay open, pages dropped, until the load ends (or close if not kept).
+    /// The open shards' pages leave the cache once the bytes are on the device, not between layers.
+    fn dropCached(self: *Store) void {
+        for (self.released.items) |h| h.file.drop(self.gpa);
+        if (self.file) |*f| f.drop(self.gpa);
+    }
+
+    /// Borrowers expire here; their shards stay open and cached until the load ends.
     pub fn release(self: *Store) void {
         for (self.held.items) |h| {
-            // the borrowers' pages leave this process (their bytes are copied), except the n-gram table's
-            h.file.drop(self.gpa);
             self.released.append(self.gpa, h) catch {
                 var kept = h.file;
                 kept.close();
@@ -302,8 +308,7 @@ pub const Store = struct {
             if (std.mem.eql(u8, cached.rel, file)) break self.released.swapRemove(i);
         } else try self.openShard(file);
         if (self.file) |*f| {
-            // its pages dropped as close drops them: the n-gram table's stay
-            f.drop(self.gpa);
+            // pages stay mapped. Dropping them here makes the next layer fault this shard off disk again.
             self.released.appendAssumeCapacity(.{ .rel = self.rel, .file = f.* });
         }
         self.rel = next.rel;

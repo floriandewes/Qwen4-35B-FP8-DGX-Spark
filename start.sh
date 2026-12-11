@@ -157,6 +157,9 @@ DOCKER_CMD=(
   "${EXTRA_MOUNTS[@]}"
   -e "HF_HOME=/huggingface"
   -e "TENSORFOLD_MEMORY_RESERVE_GIB=$MEMORY_RESERVE_GIB"
+  # Unset, the loader re-reads each layer from the USB disk (about 38 GiB a layer).
+  # Mapped reads fault each safetensors byte once.
+  -e "TF_LOAD_DIRECT=0"
   -e "TF_PARK_BOOT=${TF_PARK_BOOT:-1}"
   -e "TF_FLASHNEXT_KV_PAGES=$KV_PAGES"
   -e "TF_FLASHNEXT_KV_PAGES_ALL=$KV_PAGES_ALL"
