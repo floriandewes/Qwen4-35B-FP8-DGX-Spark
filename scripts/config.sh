@@ -30,7 +30,7 @@ else
       ;;
   esac
 fi
-HF_CACHE="${HF_CACHE:-$HOME/.cache/huggingface}"
+HF_CACHE="${HF_CACHE:-$HOME/models/hf}"
 MODEL_DIR="${MODEL_DIR:-}"
 STATE_DIR="${STATE_DIR:-./.state}"
 

@@ -10,8 +10,14 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 source ./scripts/config.sh
 
+# A trailing slash makes "$HF_CACHE/"* miss the snapshot, so start.sh would bind-mount
+# only that directory. Hub weights are symlinks into ../blobs and that mount cannot see them.
+HF_CACHE="${HF_CACHE%/}"
+
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
-WAIT_TIMEOUT="${WAIT_TIMEOUT:-600}"
+# The listener opens after the layers are read. That read is still going at 10 minutes,
+# so a 600s models wait exits before the smoke test. This covers a cold load.
+WAIT_TIMEOUT="${WAIT_TIMEOUT:-5400}"
 # A parked boot answers /v1/models before the weights load. The smoke completion is
 # that load, about twenty minutes the first time, and the curl stays up until the reply.
 SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-2700}"
@@ -258,6 +264,7 @@ log "Starting $CONTAINER_NAME ($MODEL_ID) on $HOST:$PORT..."
 
 log "Waiting for $URL/v1/models (timeout ${WAIT_TIMEOUT}s)..."
 deadline=$((SECONDS + WAIT_TIMEOUT))
+next_note=$((SECONDS + 60))
 until curl -sf --max-time 3 "$URL/v1/models" >/dev/null 2>&1; do
   if ! running; then
     docker logs --tail 40 "$CONTAINER_NAME" >&2 || true
@@ -266,6 +273,11 @@ until curl -sf --max-time 3 "$URL/v1/models" >/dev/null 2>&1; do
   if (( SECONDS >= deadline )); then
     docker logs --tail 40 "$CONTAINER_NAME" >&2 || true
     die "Timed out waiting for $URL/v1/models"
+  fi
+  if (( SECONDS >= next_note )); then
+    last=$(docker logs --tail 1 "$CONTAINER_NAME" 2>&1 | tr -d "\r" || true)
+    log "still loading ($((deadline - SECONDS))s left) ${last}"
+    next_note=$((SECONDS + 60))
   fi
   sleep 2
 done
