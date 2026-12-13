@@ -9,6 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 source ./scripts/config.sh
+log "park token: $TF_PARK_TOKEN"
 
 # A trailing slash makes "$HF_CACHE/"* miss the snapshot, so start.sh would bind-mount
 # only that directory. Hub weights are symlinks into ../blobs and that mount cannot see them.
@@ -161,6 +162,7 @@ DOCKER_CMD=(
   # Mapped reads fault each safetensors byte once.
   -e "TF_LOAD_DIRECT=0"
   -e "TF_PARK_BOOT=${TF_PARK_BOOT:-1}"
+  -e "TF_PARK_TOKEN=${TF_PARK_TOKEN}"
   -e "TF_FLASHNEXT_KV_PAGES=$KV_PAGES"
   -e "TF_FLASHNEXT_KV_PAGES_ALL=$KV_PAGES_ALL"
   -e "TF_FLASHNEXT_CONFIDENCE=$MTP_CONFIDENCE"

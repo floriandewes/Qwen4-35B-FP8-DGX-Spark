@@ -87,9 +87,14 @@ warn() { printf '[%s] WARN: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die()  { printf '[%s] ERROR: %s\n' "$(date +%H:%M:%S)" "$*" >&2; exit 1; }
 
 # Boot parked: the container listens with weights on disk. The first completion loads them.
-# MEMORY_RESERVE_GIB stays at its default. The park token stays empty; this recipe is one process.
+# MEMORY_RESERVE_GIB stays at its default. This recipe is one process.
 export TF_PARK_BOOT="${TF_PARK_BOOT:-1}"
 export TF_PARK_TOKEN="${TF_PARK_TOKEN:-}"
+# An explicit token (the environment, local.sh, or .env) is kept. A start with none mints one.
+if [[ -z "${TF_PARK_TOKEN//[[:space:]]/}" ]]; then
+  TF_PARK_TOKEN=$(od -An -N24 -tx1 /dev/urandom | tr -d '[:space:]')
+  export TF_PARK_TOKEN
+fi
 
 # One process on this Spark. The start handshake parks the other recipes (8888, 8889, 8890) first.
 export TF_PARK_HOLDER="${TF_PARK_HOLDER:-qwen}"
