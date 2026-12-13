@@ -54,14 +54,17 @@ park_peer() {
       sleep 5
       continue
     fi
-    gen=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("generating", 1))' "$body")
+    # A missing generating field is not a request in flight. DeepSeek's resident
+    # route reports resident_mask only, so defaulting that field to busy waits
+    # forever on a parked peer. A zero mask is already parked.
+    gen=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); g=d.get("generating"); print("" if g is None else g)' "$body")
     mask=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("resident_mask", 1))' "$body")
     rm -f "$hdr" "$body"
-    if [[ "$mask" == "0" && "$gen" == "0" ]]; then
+    if [[ "$mask" == "0" ]]; then
       park_peers_log "park handshake: $name on port $port is already parked"
       return 0
     fi
-    if [[ "$gen" != "0" ]]; then
+    if [[ -n "$gen" && "$gen" != "0" ]]; then
       park_peers_log "park handshake: $name on port $port is serving a request; waiting"
       sleep 5
       continue
