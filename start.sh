@@ -34,6 +34,73 @@ esac
 show_park_token() { log "park token: $TF_PARK_TOKEN"; }
 trap show_park_token EXIT
 
+# Shed this recipe through the park API and leave the processes up. Prints the HTTP status.
+memguard_park() {
+  local token="${TF_PARK_TOKEN:-}" auth=() nodes="" body code="" attempt part
+  [[ -z "$token" ]] || auth=(-H "Authorization: Bearer $token")
+  local parts=()
+  IFS=',' read -ra parts <<< "${TF_PARK_NODES:-spark-sgta,spark-s0}"
+  for part in "${parts[@]}"; do
+    part="${part//[[:space:]]/}"
+    [[ -n "$part" ]] || continue
+    [[ -z "$nodes" ]] || nodes+=","
+    nodes+="\"$part\""
+  done
+  body="{\"nodes\":[${nodes}],\"holder\":\"memguard\"}"
+  for attempt in 1 2 3 4 5; do
+    code=$(curl -sS -m 180 -o /dev/null -w "%{http_code}" -X POST "${auth[@]}" \
+      -H "Content-Type: application/json" -d "$body" \
+      "http://127.0.0.1:${PORT}/admin/park" || true)
+    [[ "$code" == 200 ]] && { printf "%s" "$code"; return 0; }
+    [[ "$code" == 503 || "$code" == 409 ]] || break
+    sleep 3
+  done
+  printf "%s" "${code:-000}"
+}
+at_least() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' "$1" "$2"; }
+mem_here_gib() { awk '/^MemAvailable:/ {printf "%.1f", $2 / 1048576}' /proc/meminfo; }
+
+# Sample this Spark. Under the floor, park the weights and leave the container up.
+# ./stop.sh only if the shed does not bring MemAvailable back.
+start_memguard() {
+  [[ "${MEMGUARD:-1}" == 1 ]] || return 0
+  if (( DRY )); then
+    log "Memory guard: under ${MEMGUARD_FLOOR_GIB} GiB for ${MEMGUARD_HOLD_S} s, park the weights and leave the container up. ./stop.sh only if memory stays under the floor."
+    return 0
+  fi
+  mkdir -p "$STATE_DIR"
+  ( trap - EXIT
+    under=0
+    while sleep "$MEMGUARD_INTERVAL_S"; do
+      [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || true)" == true ]] || exit 0
+      here=$(mem_here_gib)
+      if [[ -n "$here" ]] && ! at_least "$here" "$MEMGUARD_FLOOR_GIB"; then
+        under=$(( under + MEMGUARD_INTERVAL_S ))
+      else
+        under=0
+        continue
+      fi
+      (( under >= MEMGUARD_HOLD_S )) || continue
+      printf '%s [memguard] %s GiB available, under the %s GiB floor for %s s; parking the weights\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$here" "$MEMGUARD_FLOOR_GIB" "$MEMGUARD_HOLD_S"
+      code=$(memguard_park)
+      sleep 5
+      here=$(mem_here_gib)
+      if [[ -n "$here" ]] && at_least "$here" "$MEMGUARD_FLOOR_GIB"; then
+        printf '%s [memguard] parked (http %s); memory %s GiB; container stays up\n' \
+          "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$code" "$here"
+        under=0
+        continue
+      fi
+      printf '%s [memguard] still under the floor after park (http %s: %s GiB); stopping the container\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$code" "${here:-?}"
+      MEMGUARD=0 "$PWD/stop.sh" >/dev/null 2>&1 || true
+      exit 0
+    done
+  ) </dev/null >> "$STATE_DIR/memguard.log" 2>&1 &
+  log "Memory guard on (pid $!, log $STATE_DIR/memguard.log). Under ${MEMGUARD_FLOOR_GIB} GiB for ${MEMGUARD_HOLD_S} s the weights are parked; ./stop.sh only if that does not free the floor."
+}
+
 DRY=0; [[ "${DRY_RUN:-0}" == 1 ]] && DRY=1
 USER_ARGS=("$@")
 
@@ -262,6 +329,7 @@ DOCKER_CMD+=(
 )
 
 if (( DRY )); then
+  start_memguard
   printf 'DRY_RUN: %q ' "${DOCKER_CMD[@]}"; echo
   exit 0
 fi
@@ -272,6 +340,7 @@ fi
 
 log "Starting $CONTAINER_NAME ($MODEL_ID) on $HOST:$PORT..."
 "${DOCKER_CMD[@]}" >/dev/null
+start_memguard
 
 log "Waiting for $URL/v1/models (timeout ${WAIT_TIMEOUT}s)..."
 deadline=$((SECONDS + WAIT_TIMEOUT))
