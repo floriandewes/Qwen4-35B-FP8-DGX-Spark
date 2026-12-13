@@ -100,12 +100,14 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     }
     // the MTP head unless --no-drafts (TF_FLASHNEXT_DRAFTS and _CONFIDENCE: the chain's rule, 6 and -0.4)
     if (o.drafts and (o.tp == 1 or o.rank == 0)) {
-        own.head = try mtp.Head.init(gpa, io, driver, &own.stream, dir, e.widths);
+        own.want_head = true;
         const drafts = try @import("sys").environment.read(usize, "TF_FLASHNEXT_DRAFTS", mtp.default_depth);
         own.depth = @max(1, @min(mtp.max_chain, drafts));
         const greedy = try @import("sys").environment.read(usize, "TF_FLASHNEXT_DRAFTS_GREEDY", mtp.default_depth_greedy);
         own.depth_greedy = @max(1, @min(mtp.max_chain, greedy));
         own.confidence = try @import("sys").environment.read(f64, "TF_FLASHNEXT_CONFIDENCE", mtp.default_confidence);
+        // A parked boot keeps the head's tensors on disk until the completion that reloads the checkpoint.
+        if (!e.park_boot) own.head = try mtp.Head.init(gpa, io, driver, &own.stream, dir, e.widths);
     }
     errdefer if (own.head) |h| h.deinit();
     // TF_FLASHNEXT_WINDOW_CHECK=1: the boot self-check measures the copied rows against their one-token steps
@@ -122,7 +124,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     }
     mtp.serveWindow(check, proved);
     if (mtp.window() > mtp.base_rows) std.log.info("flashnext: serving {d}-row copy windows after the self-check", .{mtp.window()});
-    @import("cuda_prompt_wt.zig").dropPageCache(gpa, io, dir, e.ngram.files.items);
+    if (e.weights) @import("cuda_prompt_wt.zig").dropPageCache(gpa, io, dir, e.ngram.files.items);
     const window = @min(o.context + mtp.bufferRows(), prompt.max_tokens);
     // and an attention block's block scores at the window (64 MiB at 262,144 tokens)
     _ = try own.engine.reserveScores(window, @min(o.context, own.engine.chunk));
@@ -148,7 +150,8 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     }
     if (own.ranks) |r| try load_cache.finishAfter(.{ r, std.math.maxInt(u64) }, ranks.Session.room) else load_cache.finish();
     // the weights are in: the n-gram table into the page cache behind them, so the first prompt finds its rows in RAM
-    own.engine.ngram.warm();
+    if (own.engine.weights) own.engine.ngram.warm();
+    @import("engine_api").flash_park.bind(.{ .ctx = own, .resident = F.parkResident, .shed = F.parkShed });
     var facts = own.facts();
     if (own.head != null) facts.draft_kv = .{ .bytes = 2 * @import("cuda_seq_bytes.zig").kvBytes(window, .full), .dtype = if (o.kv8) .fp8 else .bf16, .scope = .stream_limit };
     return .{

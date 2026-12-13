@@ -562,3 +562,5 @@ test {
     _ = vision_types;
     _ = @import("engine_capabilities.zig");
 }
+
+pub const flash_park = @import("flash_park.zig");

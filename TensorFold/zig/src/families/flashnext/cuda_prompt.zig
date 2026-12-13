@@ -136,6 +136,14 @@ pub const Engine = struct {
     widths: @import("cuda_widths.zig").Widths = @import("cuda_widths.zig").default,
     /// Optional Looped Qwen4 recurrent-depth sidecar adapter (`TF_FLASHNEXT_LOOP_DIR`).
     loop_adapter: ?loop.Adapter = null,
+    /// Device weights are uploaded. A parked boot leaves this false until a completion.
+    weights: bool = false,
+    /// TF_PARK_BOOT=1: this process skipped the checkpoint upload at open.
+    park_boot: bool = false,
+    rank_world: usize = 1,
+    rank_index: usize = 0,
+    /// The primary context that uploaded the weights, so a park from another thread can enter it.
+    ctx_handle: cuda.abi.Context = null,
     pub fn init(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, model_dir: []const u8) !*Engine {
         return initRank(gpa, io, driver, stream, model_dir, 1, 0);
     }
@@ -155,17 +163,65 @@ pub const Engine = struct {
         e.driver = driver;
         e.stream = stream;
         e.n_layers = 0;
+        e.weights = false;
+        e.park_boot = false;
+        e.rank_world = world;
+        e.rank_index = rank;
+        e.ctx_handle = null;
+        e.pockets = .{};
         e.collective = null;
         e.image_factory = null;
         e.round_graph = .{};
         e.graphs = .{};
-        errdefer for (e.layers[0..e.n_layers]) |*l| l.free(gpa);
         e.model_dir = try gpa.dupe(u8, model_dir);
         errdefer gpa.free(e.model_dir);
         e.store = try Store.open(gpa, io, e.model_dir);
         errdefer e.store.deinit();
+        errdefer if (e.weights) e.shedWeights();
         e.widths = try @import("cuda_config.zig").widthsIn(gpa, io, e.model_dir);
         try e.store.detectNorms();
+        e.eos = try ple.eosOf(gpa, io, e.model_dir);
+        e.heads = try Heads.split(world);
+        {
+            var cur: cuda.abi.Context = null;
+            _ = e.driver.api.cuCtxGetCurrent(&cur);
+            e.ctx_handle = cur;
+        }
+        e.park_boot = park_boot: {
+            const flag = std.c.getenv("TF_PARK_BOOT") orelse "";
+            break :park_boot std.mem.eql(u8, std.mem.span(flag), "1");
+        };
+        if (e.park_boot) {
+            e.store.loaded();
+            std.log.info("flashnext: booted parked; weights stay on disk until a completion", .{});
+        } else try e.loadWeights();
+        e.batch_k = try batch.Kernels.load(driver);
+        errdefer e.batch_k.deinit();
+        if (@import("cuda_tfq3.zig").isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver);
+        e.batch_k.native_lane.fuse_split_n = fuse_split_n;
+        e.batch_s = null;
+        e.keep_rows = 0; // gpa.create skips the declared default: reserve sizes hc_part from it
+        e.scores = null;
+        e.chunk = chunk;
+        e.busy_chunk = busy;
+        e.loop_adapter = try loop.Adapter.loadFromEnv(gpa, io, driver, stream.*);
+        if (e.loop_adapter != null) {
+            if (world > 1) return error.UnsupportedLoopOption;
+            if (e.batch_k.loop == null) return error.MissingLoopKernels;
+        }
+        loop.active_passes = if (e.loop_adapter) |la| la.num_passes else 1;
+        return e;
+    }
+
+    /// Upload the checkpoint. A parked boot calls this on the first completion, not at open.
+    pub fn loadWeights(e: *Engine) !void {
+        if (e.weights) return;
+        const gpa = e.gpa;
+        const io = e.io;
+        const driver = e.driver;
+        const stream = e.stream;
+        const world = e.rank_world;
+        const rank = e.rank_index;
         const weight = try e.store.tensor(embed.weight_name);
         if (weight.dtype == .bf16) {
             e.table = try embed.Table.uploadDense(driver, weight);
@@ -229,22 +285,30 @@ pub const Engine = struct {
         e.store.loaded(); // every layer is on the device: no pinned staging, borrowed plane or open shard while serving
         e.ngram = try ple.Ngram.init(gpa, io, e.model_dir);
         errdefer e.ngram.deinit();
-        e.batch_k = try batch.Kernels.load(driver);
-        errdefer e.batch_k.deinit();
-        if (@import("cuda_tfq3.zig").isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver);
-        e.batch_k.native_lane.fuse_split_n = fuse_split_n;
+        e.weights = true;
+        if (e.park_boot) std.log.info("flashnext: weights loaded for a completion", .{});
+    }
+
+    /// Drop the device weights. The store, kernels and stream stay, so a completion can load again.
+    pub fn shedWeights(e: *Engine) void {
+        e.round_graph.clear();
+        e.graphs.clear(e.gpa);
+        if (e.batch_s) |*bs| bs.free(e.gpa);
         e.batch_s = null;
-        e.keep_rows = 0; // gpa.create skips the declared default: reserve sizes hc_part from it
+        if (e.scores) |*b| b.free();
         e.scores = null;
-        e.chunk = chunk;
-        e.busy_chunk = busy;
-        e.loop_adapter = try loop.Adapter.loadFromEnv(gpa, io, driver, stream.*);
-        if (e.loop_adapter != null) {
-            if (world > 1) return error.UnsupportedLoopOption;
-            if (e.batch_k.loop == null) return error.MissingLoopKernels;
-        }
-        loop.active_passes = if (e.loop_adapter) |la| la.num_passes else 1;
-        return e;
+        e.pockets.deinit();
+        e.pockets = .{};
+        if (!e.weights) return;
+        e.ngram.deinit();
+        for (e.layers[0..e.n_layers]) |*l| l.free(e.gpa);
+        e.n_layers = 0;
+        e.head_q.free();
+        e.mixer.free();
+        e.table.deinit();
+        e.weights = false;
+        e.store.loaded();
+        std.log.info("flashnext: parked; weights released", .{});
     }
 
     pub fn deinit(e: *Engine) void {
@@ -256,11 +320,13 @@ pub const Engine = struct {
         if (e.batch_s) |*bs| bs.free(e.gpa);
         if (e.scores) |*b| b.free();
         e.batch_k.deinit();
-        e.ngram.deinit();
-        for (e.layers[0..e.n_layers]) |*l| l.free(e.gpa);
-        e.head_q.free();
-        e.mixer.free();
-        e.table.deinit();
+        if (e.weights) {
+            e.ngram.deinit();
+            for (e.layers[0..e.n_layers]) |*l| l.free(e.gpa);
+            e.head_q.free();
+            e.mixer.free();
+            e.table.deinit();
+        }
         e.store.deinit();
         e.gpa.free(e.model_dir);
         e.gpa.destroy(e);

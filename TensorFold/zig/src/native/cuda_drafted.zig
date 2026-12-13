@@ -58,6 +58,13 @@ pub fn wrap(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, loaded: 
     if (@hasField(@TypeOf(loaded), "reserve")) s.family = .{ .ctx = loaded.ctx, .reserve = loaded.reserve };
     const dir = o.drafter orelse return s;
     if (!o.drafts) return s;
+    if (@hasDecl(F, "deferDrafter") and @hasDecl(F, "noteDrafter") and F.deferDrafter(loaded.ctx)) {
+        F.noteDrafter(loaded.ctx, dir, o.drafter_bits) catch |e| {
+            problem.* = try std.fmt.allocPrint(a, "the native CUDA engine cannot defer its drafter ({s})", .{@errorName(e)});
+            return null;
+        };
+        return s;
+    }
     if (!@hasDecl(F, "openDrafter")) {
         // a family that loads its drafter itself from its options (GLM's DFlash2) serves as it loaded
         if (comptime @hasDecl(F, "Options") and @hasField(F.Options, "drafter")) return s;

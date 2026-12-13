@@ -43,6 +43,8 @@ pub fn Namespace(comptime Tri: type) type {
         pub const windowRows = kvl.windowRows;
         pub fn attach(p: *anyopaque, streams: u32, count: usize) !void {
             const own = of(p);
+            own.kv_streams = streams;
+            own.kv_pages = count;
             own.kv.pool = try kvl.Pool.initOn(own.gpa, own.engine, own.kv.layout.?, own.context, own.kv.head, streams, count, own.device, own.io);
             own.kv.paged_only = kvl.pagedOnly() and streams > 0;
         }
@@ -154,6 +156,20 @@ pub fn Namespace(comptime Tri: type) type {
         pub const takes_drafter = true;
         pub const openDrafter = @import("cuda_lanes_taps.zig").openDrafter(Cuda);
 
+        /// TF_PARK_BOOT left the checkpoint on disk. The drafter opens with the first completion.
+        pub fn deferDrafter(p: *anyopaque) bool {
+            const own: *Cuda = @ptrCast(@alignCast(p));
+            return own.engine.park_boot and !own.engine.weights;
+        }
+
+        /// Remember `--drafter` so the completion that reloads the checkpoint opens it.
+        pub fn noteDrafter(p: *anyopaque, dir: []const u8, bits: u8) !void {
+            const own: *Cuda = @ptrCast(@alignCast(p));
+            if (own.drafter_dir) |old| own.gpa.free(old);
+            own.drafter_dir = try own.gpa.dupe(u8, dir);
+            own.drafter_bits = bits;
+        }
+
         pub const Cuda = struct {
             gpa: std.mem.Allocator,
             context: usize,
@@ -179,6 +195,14 @@ pub fn Namespace(comptime Tri: type) type {
             /// --slide: the pocket's layout, from config.json at load.
             lay: living.Layout = undefined,
             kv: kvl.State = .{},
+            /// `--drafter` stashed while TF_PARK_BOOT skips the checkpoint. One process, not a rank map.
+            drafter_dir: ?[]u8 = null,
+            drafter_bits: u8 = 4,
+            drafter_ctx: ?*anyopaque = null,
+            drafter_close: ?*const fn (*anyopaque) void = null,
+            want_head: bool = false,
+            kv_streams: usize = 0,
+            kv_pages: usize = 0,
 
             pub fn tri(self: *Cuda) Tri {
                 return .{ .set = if (self.set) |*x| x else null, .own = &self.glue, .s = self.stream };
@@ -287,7 +311,8 @@ pub fn Namespace(comptime Tri: type) type {
                 if (ids.len == 0 or ids.len + s.max_new > self.context) return error.PromptTooLong;
                 const gop = try self.lanes.getOrPut(self.gpa, s);
                 if (gop.found_existing) dropLane(self, gop.value_ptr);
-                const drafting = self.head != null and s.drafts;
+                // A head loaded after the pool was built has no draft rows in that pool.
+                const drafting = self.head != null and s.drafts and self.kv.head != null;
                 // without the head's drafts, one row a stream a round: only a drafted window can rewind its states
                 if (!drafting) {
                     s.drafts = false;
@@ -368,8 +393,64 @@ pub fn Namespace(comptime Tri: type) type {
             return self.ranks.?.follow(Tri, self.tri(), self.logits.ptr);
         }
 
+        /// The checkpoint, the MTP head, the DFlash2 drafter and the KV pool, if a park skipped them.
+        pub fn ensure(self: *Cuda) !void {
+            if (!self.engine.weights) try self.engine.loadWeights();
+            if (self.want_head and self.head == null) {
+                self.head = try mtp.Head.init(self.gpa, self.engine.io, self.engine.driver, &self.stream, self.engine.model_dir, self.engine.widths);
+                std.log.info("flashnext: mtp head loaded for a completion", .{});
+            }
+            if (self.drafter_dir) |dir| {
+                if (self.drafter_ctx == null) {
+                    const opened = try @import("cuda_dflash.zig").open(self.gpa, self.engine.io, self.engine, self.stream, &self.glue, @import("cuda_lanes_taps.zig").ringRows(self.engine.chunk), dir, self.drafter_bits);
+                    self.drafter_ctx = opened.ctx;
+                    self.drafter_close = opened.close;
+                    std.log.info("flashnext: DFlash2 drafter loaded for a completion", .{});
+                }
+            }
+            if (self.kv.pool == null and self.kv_pages > 0) {
+                if (self.kv.layout) |layout| {
+                    if (self.head) |h| self.kv.head = .{ .draft_n = h.ids.len, .rows = self.engine.chunk };
+                    self.kv.pool = try kvl.Pool.initOn(self.gpa, self.engine, layout, self.context, self.kv.head, self.kv_streams, self.kv_pages, self.device, self.io);
+                    self.kv.paged_only = kvl.pagedOnly() and self.kv_streams > 0;
+                    std.log.info("flashnext: kv pool restored", .{});
+                }
+            }
+        }
+
+        pub fn parkResident(p: *anyopaque) bool {
+            const self: *Cuda = @ptrCast(@alignCast(p));
+            return self.engine.weights;
+        }
+
+        pub fn parkShed(p: *anyopaque) !void {
+            const self: *Cuda = @ptrCast(@alignCast(p));
+            if (self.engine.ctx_handle) |handle| try self.engine.driver.check(self.engine.driver.api.cuCtxSetCurrent(handle), "cuCtxSetCurrent");
+            while (self.lanes.count() != 0) {
+                const key = blk: {
+                    var keys = self.lanes.keyIterator();
+                    break :blk keys.next().?.*;
+                };
+                if (self.lanes.fetchRemove(key)) |kv| {
+                    var lane = kv.value;
+                    dropLane(self, &lane);
+                }
+            }
+            if (self.drafter_close) |close| if (self.drafter_ctx) |ctx| close(ctx);
+            self.drafter_ctx = null;
+            self.drafter_close = null;
+            if (self.head) |h| h.deinit();
+            self.head = null;
+            if (self.kv.pool) |pool| pool.deinit();
+            self.kv.pool = null;
+            self.kv.head = null;
+            self.engine.shedWeights();
+        }
+
         pub fn release(p: *anyopaque) void {
             const own: *Cuda = @ptrCast(@alignCast(p));
+            if (own.drafter_close) |close| if (own.drafter_ctx) |ctx| close(ctx);
+            if (own.drafter_dir) |dir| own.gpa.free(dir);
             cuda.completion.drain(own.engine.driver, own.stream, "flashnext: release did not drain");
             var it = own.lanes.valueIterator();
             while (it.next()) |l| dropLane(own, l);
@@ -410,6 +491,7 @@ pub fn Namespace(comptime Tri: type) type {
 
         fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
             const self = of(ptr);
+            try ensure(self);
             const l = try self.open(s);
             while (!s.yields()) if (try self.step(s, l, 0)) return; // a warm pass steps aside between chunks
             s.keepInterruptedPrefill(@intCast(l.filled.?)); // the cache keeps what it filled
@@ -419,6 +501,7 @@ pub fn Namespace(comptime Tri: type) type {
         /// One chunk of the stream's prompt between the other streams' rounds; the first call opens its caches.
         fn prefillStepFn(ptr: *anyopaque, s: *lanes.Stream, _: u32) anyerror!bool {
             const self = of(ptr);
+            try ensure(self);
             if (self.lanes.getPtr(s) == null and self.kv.waits(s.prompt().len + s.max_new, self.lanes.count())) return false;
             const l = if (self.lanes.getPtr(s)) |x| (if (x.filled != null) x else try self.open(s)) else try self.open(s);
             return self.step(s, l, 0);
@@ -430,6 +513,7 @@ pub fn Namespace(comptime Tri: type) type {
 
         fn firstFn(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
             const self = of(ptr);
+            try ensure(self);
             const l = try self.lane(s);
             if (l.filled != null or position != l.seq.fed) return error.PositionMismatch;
             return self.take(try self.tokenAt(&l.seq, s, position, &.{}));
