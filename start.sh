@@ -10,7 +10,6 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 source ./scripts/config.sh
-log "park token: $TF_PARK_TOKEN"
 
 # A trailing slash makes "$HF_CACHE/"* miss the snapshot, so start.sh would bind-mount
 # only that directory. Hub weights are symlinks into ../blobs and that mount cannot see them.
@@ -32,6 +31,8 @@ case "${1:-}" in
   restart) MODE=restart; shift ;;
   help|-h|--help) usage; exit 0 ;;
 esac
+show_park_token() { log "park token: $TF_PARK_TOKEN"; }
+trap show_park_token EXIT
 
 DRY=0; [[ "${DRY_RUN:-0}" == 1 ]] && DRY=1
 USER_ARGS=("$@")
