@@ -104,6 +104,6 @@ export TF_PARK_PEERS="${TF_PARK_PEERS:-}"
 # Under this much free memory for MEMGUARD_HOLD_S, park the weights and leave the containers up.
 # ./stop.sh runs only if the shed does not bring MemAvailable back over the floor. MEMGUARD=0 turns it off.
 MEMGUARD="${MEMGUARD:-1}"
-MEMGUARD_FLOOR_GIB="${MEMGUARD_FLOOR_GIB:-1.5}"
+MEMGUARD_FLOOR_GIB="${MEMGUARD_FLOOR_GIB:-1}"
 MEMGUARD_HOLD_S="${MEMGUARD_HOLD_S:-4}"
 MEMGUARD_INTERVAL_S="${MEMGUARD_INTERVAL_S:-2}"
