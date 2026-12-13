@@ -6,6 +6,7 @@
 #   ./start.sh restart                 # stop, then start again
 #   ./start.sh restart --parallel 2 --context 65536
 #   DRY_RUN=1 ./start.sh               # print the docker command and exit
+#   SMOKE=1 ./start.sh                 # also send one completion, which loads the weights
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 source ./scripts/config.sh
@@ -22,6 +23,10 @@ WAIT_TIMEOUT="${WAIT_TIMEOUT:-5400}"
 # A parked boot answers /v1/models before the weights load. The smoke completion is
 # that load, about twenty minutes the first time, and the curl stays up until the reply.
 SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-2700}"
+# SMOKE=1 sends one chat completion after the API answers. That request loads the weights.
+# The default is off, so ./start.sh leaves the model parked.
+SMOKE="${SMOKE:-0}"
+[[ "$SMOKE" == 0 || "$SMOKE" == 1 ]] || die "SMOKE must be 0 or 1, not $SMOKE"
 MODE=start
 case "${1:-}" in
   restart) MODE=restart; shift ;;
@@ -289,6 +294,7 @@ done
 
 log "Ready! Model $(served_name) is serving at http://0.0.0.0:$PORT/v1"
 SERVED=$(served_name || echo "$SERVED_NAME")
+if [[ "$SMOKE" == 1 ]]; then
 log "Smoke test: one chat completion (up to ${SMOKE_TIMEOUT}s; a parked boot loads weights on this request)"
 body="{\"model\": \"$SERVED\", \"max_tokens\": 16, \"temperature\": 0, \"messages\": [{\"role\": \"user\", \"content\": \"Reply with OK.\"}]}"
 if smoke=$(curl -s --max-time "$SMOKE_TIMEOUT" "$URL/v1/chat/completions" -H 'Content-Type: application/json' -d "$body" |
@@ -296,4 +302,7 @@ if smoke=$(curl -s --max-time "$SMOKE_TIMEOUT" "$URL/v1/chat/completions" -H 'Co
   log "OK: $smoke"
 else
   die "the smoke test request failed; the server is still running"
+fi
+else
+  log "SMOKE=0: no completion, so the weights stay on disk."
 fi
