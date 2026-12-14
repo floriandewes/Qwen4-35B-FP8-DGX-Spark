@@ -47,15 +47,30 @@ RUN set -eux; \
     test -s /opt/tensorfold/native/lib/libtfgrammar.so; \
     rm -rf /opt/xgrammar
 
-FROM nvidia/cuda:13.0.2-base-ubuntu24.04
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates libcublas-13-0 libnccl2 \
+# CUDA 13.0 libraries only. The base image also carries cuda-compat (~0.3 GiB) for older
+# drivers; this host driver runs CUDA 13.0 itself, and the server does not open that tree.
+# cuFFT, cuSPARSE and the rest of the toolkit are not in this image. cuBLAS is.
+FROM nvidia/cuda:13.0.2-base-ubuntu24.04 AS cuda
+RUN apt-get update && apt-get install -y --no-install-recommends libcublas-13-0 libnccl2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /export/cuda /export/nccl \
+    && cp -a /usr/local/cuda/targets/sbsa-linux/lib/libcublas.so* /export/cuda/ \
+    && cp -a /usr/local/cuda/targets/sbsa-linux/lib/libcublasLt.so* /export/cuda/ \
+    && cp -a /usr/local/cuda/targets/sbsa-linux/lib/libcudart.so* /export/cuda/ \
+    && cp -a /usr/lib/aarch64-linux-gnu/libnccl.so* /export/nccl/
+
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o ubuntu -g ubuntu /huggingface
+COPY --from=cuda /export/cuda/ /usr/local/cuda/lib/
+COPY --from=cuda /export/nccl/ /usr/lib/aarch64-linux-gnu/
+RUN echo /usr/local/cuda/lib > /etc/ld.so.conf.d/cuda.conf && ldconfig
 COPY --from=build /opt/tensorfold /opt/tensorfold
 COPY --from=build /opt/vision-libs /opt/vision-libs
 ENV PATH=/opt/tensorfold/native/bin:$PATH \
-    LD_LIBRARY_PATH=/opt/vision-libs/lib:${LD_LIBRARY_PATH:-} \
+    LD_LIBRARY_PATH=/usr/local/cuda/lib:/opt/vision-libs/lib \
+    NVIDIA_VISIBLE_DEVICES=all \
     HF_HOME=/huggingface \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility \
     TENSORFOLD_LIBTURBOJPEG=/opt/vision-libs/lib/libturbojpeg.so.0 \
