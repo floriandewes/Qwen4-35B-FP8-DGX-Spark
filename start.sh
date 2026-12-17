@@ -19,11 +19,10 @@ usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' 
 # The listener opens after the layers are read. That read is still going at 10 minutes,
 # so a 600s models wait exits before the smoke test. This covers a cold load.
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-5400}"
-# A parked boot answers /v1/models before the weights load. The smoke completion is
-# that load, about twenty minutes the first time, and the curl stays up until the reply.
+# Boot loads the weights before /v1/models answers. The curl stays up through that load.
 SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-2700}"
-# SMOKE=1 sends one chat completion after the API answers. That request loads the weights.
-# The default is off, so ./start.sh leaves the model parked.
+# SMOKE=1 sends one chat completion after the API answers. SMOKE=0 skips that chat.
+# Weights are already loaded. POST /admin/park is what sheds them.
 SMOKE="${SMOKE:-0}"
 [[ "$SMOKE" == 0 || "$SMOKE" == 1 ]] || die "SMOKE must be 0 or 1, not $SMOKE"
 MODE=start
@@ -234,7 +233,7 @@ DOCKER_CMD=(
   # Unset, the loader re-reads each layer from the USB disk (about 38 GiB a layer).
   # Mapped reads fault each safetensors byte once.
   -e "TF_LOAD_DIRECT=0"
-  -e "TF_PARK_BOOT=${TF_PARK_BOOT:-1}"
+  -e "TF_PARK_BOOT=${TF_PARK_BOOT:-0}"
   -e "TF_PARK_TOKEN=${TF_PARK_TOKEN}"
   -e "TF_FLASHNEXT_KV_PAGES=$KV_PAGES"
   -e "TF_FLASHNEXT_KV_PAGES_ALL=$KV_PAGES_ALL"
@@ -365,7 +364,7 @@ done
 log "Ready! Model $(served_name) is serving at http://0.0.0.0:$PORT/v1"
 SERVED=$(served_name || echo "$SERVED_NAME")
 if [[ "$SMOKE" == 1 ]]; then
-log "Smoke test: one chat completion (up to ${SMOKE_TIMEOUT}s; a parked boot loads weights on this request)"
+log "Smoke test: one chat completion (up to ${SMOKE_TIMEOUT}s)"
 body="{\"model\": \"$SERVED\", \"max_tokens\": 16, \"temperature\": 0, \"messages\": [{\"role\": \"user\", \"content\": \"Reply with OK.\"}]}"
 if smoke=$(curl -s --max-time "$SMOKE_TIMEOUT" "$URL/v1/chat/completions" -H 'Content-Type: application/json' -d "$body" |
            python3 -c 'import json,sys; r = json.load(sys.stdin); m = r["choices"][0]["message"]; c = (m.get("content") or m.get("reasoning") or m.get("reasoning_content") or "").strip(); assert c; print(repr(c[:40]) + ",", r["usage"]["completion_tokens"], "tokens")' 2>/dev/null); then

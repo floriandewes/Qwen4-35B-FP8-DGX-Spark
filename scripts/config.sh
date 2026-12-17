@@ -86,9 +86,9 @@ log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 warn() { printf '[%s] WARN: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die()  { printf '[%s] ERROR: %s\n' "$(date +%H:%M:%S)" "$*" >&2; exit 1; }
 
-# Boot parked: the container listens with weights on disk. The first completion loads them.
+# Boot loads weights. POST /admin/park sheds them and leaves the process up.
 # MEMORY_RESERVE_GIB stays at its default. This recipe is one process.
-export TF_PARK_BOOT="${TF_PARK_BOOT:-1}"
+export TF_PARK_BOOT="${TF_PARK_BOOT:-0}"
 export TF_PARK_TOKEN="${TF_PARK_TOKEN:-}"
 # An explicit token (the environment, local.sh, or .env) is kept. A start with none mints one.
 if [[ -z "${TF_PARK_TOKEN//[[:space:]]/}" ]]; then
