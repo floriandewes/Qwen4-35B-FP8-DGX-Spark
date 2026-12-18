@@ -233,7 +233,7 @@ DOCKER_CMD=(
   --gpus all
   --ipc=host
   --network host
-  --restart unless-stopped
+  --restart no
   --entrypoint tensorfold-native
   -v "$HF_CACHE:/huggingface:ro"
   "${EXTRA_MOUNTS[@]}"
