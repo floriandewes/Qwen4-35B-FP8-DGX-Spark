@@ -60,7 +60,7 @@ park_peer() {
     gen=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); g=d.get("generating"); print("" if g is None else g)' "$body")
     mask=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("resident_mask", 1))' "$body")
     rm -f "$hdr" "$body"
-    if [[ "$mask" == "0" ]]; then
+    if [[ "$mask" =~ ^[0-9]+$ ]] && (( (mask & 3) == 0 )); then
       park_peers_log "park handshake: $name on port $port is already parked"
       return 0
     fi
@@ -87,7 +87,7 @@ park_peer() {
     if [[ "$code" == "200" ]]; then
       mask=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("resident_mask", "?"))' "$body")
       rm -f "$hdr" "$body"
-      [[ "$mask" == "0" ]] || park_peers_fail "park handshake: $name park left resident_mask=$mask"
+      { [[ "$mask" =~ ^[0-9]+$ ]] && (( (mask & 3) == 0 )); } || park_peers_fail "park handshake: $name park left resident_mask=$mask"
       park_peers_log "park handshake: parked $name on port $port (both ranks)"
       return 0
     fi

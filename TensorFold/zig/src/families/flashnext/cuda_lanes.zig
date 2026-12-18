@@ -393,9 +393,10 @@ pub fn Namespace(comptime Tri: type) type {
             return self.ranks.?.follow(Tri, self.tri(), self.logits.ptr);
         }
 
-        /// The checkpoint, the MTP head, the DFlash2 drafter and the KV pool, if a park skipped them.
+        /// The checkpoint, vision tower, MTP head, DFlash2 drafter and KV pool, if a park skipped them.
         pub fn ensure(self: *Cuda) !void {
             if (!self.engine.weights) try self.engine.loadWeights();
+            if (self.vision) |v| try v.ensureTower();
             if (self.want_head and self.head == null) {
                 self.head = try mtp.Head.init(self.gpa, self.engine.io, self.engine.driver, &self.stream, self.engine.model_dir, self.engine.widths);
                 std.log.info("flashnext: mtp head loaded for a completion", .{});
@@ -444,7 +445,16 @@ pub fn Namespace(comptime Tri: type) type {
             if (self.kv.pool) |pool| pool.deinit();
             self.kv.pool = null;
             self.kv.head = null;
+            self.parts.deinit(self.gpa);
+            self.parts = .{};
+            if (self.vision) |v| v.shedTower();
             self.engine.shedWeights();
+        }
+
+        pub fn parkRestore(p: *anyopaque) !void {
+            const self: *Cuda = @ptrCast(@alignCast(p));
+            if (self.engine.ctx_handle) |handle| try self.engine.driver.check(self.engine.driver.api.cuCtxSetCurrent(handle), "cuCtxSetCurrent");
+            try ensure(self);
         }
 
         pub fn release(p: *anyopaque) void {

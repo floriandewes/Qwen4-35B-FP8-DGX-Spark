@@ -5,6 +5,7 @@ pub const Ops = struct {
     ctx: *anyopaque,
     resident: *const fn (*anyopaque) bool,
     shed: *const fn (*anyopaque) anyerror!void,
+    restore: *const fn (*anyopaque) anyerror!void,
 };
 
 var ops: ?Ops = null;

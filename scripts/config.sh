@@ -100,6 +100,7 @@ fi
 export TF_PARK_HOLDER="${TF_PARK_HOLDER:-qwen}"
 export TF_PARK_NODES="${TF_PARK_NODES:-spark-sgta}"
 export TF_PARK_PEERS="${TF_PARK_PEERS:-}"
+export TF_PARK_AUTO="${TF_PARK_AUTO:-1}"
 
 # Under this much free memory for MEMGUARD_HOLD_S, park the weights and leave the containers up.
 # ./stop.sh runs only if the shed does not bring MemAvailable back over the floor. MEMGUARD=0 turns it off.

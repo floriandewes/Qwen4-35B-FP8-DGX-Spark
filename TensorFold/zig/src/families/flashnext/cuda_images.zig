@@ -10,6 +10,8 @@ pub const Vision = struct {
     pub const template_wraps = true;
     a: std.mem.Allocator,
     io: std.Io,
+    dir: []u8,
+    rank: usize,
     tower: ?*shared.Tower,
     processor: core.qwen_vl.Config,
     module: ?cuda.Module,
@@ -40,21 +42,36 @@ pub const Vision = struct {
         }
         const self = try a.create(Vision);
         errdefer a.destroy(self);
+        const dir_copy = try a.dupe(u8, dir);
+        errdefer a.free(dir_copy);
         const t = if (rank == 0) try shared.Tower.load(a, io, d, s, dir, c) else null;
         errdefer if (t) |x| x.deinit();
         var module: ?cuda.Module = if (t == null) try cuda.Module.load(d, cuda.kernels.qwen_vision) else null;
         errdefer if (module) |*m| m.unload();
         const splice = try (if (t) |x| &x.mod else &module.?).function("tf_qv_splice");
-        self.* = .{ .a = a, .io = io, .tower = t, .processor = settings.processor, .module = module, .limits = limits, .marks = .{ .open = c.vision_start, .image = c.image_token, .close = c.vision_end }, .mark_ids = .{ c.vision_start, c.image_token, c.vision_end }, .prep = prep, .pool = pool, .prep_paged = prep_paged, .pool_paged = pool_paged, .encoder = .{ .ctx = self, .config = c, .driver = d, .stream = s, .splice = splice, .encode = encode } };
+        self.* = .{ .a = a, .io = io, .dir = dir_copy, .rank = rank, .tower = t, .processor = settings.processor, .module = module, .limits = limits, .marks = .{ .open = c.vision_start, .image = c.image_token, .close = c.vision_end }, .mark_ids = .{ c.vision_start, c.image_token, c.vision_end }, .prep = prep, .pool = pool, .prep_paged = prep_paged, .pool_paged = pool_paged, .encoder = .{ .ctx = self, .config = c, .driver = d, .stream = s, .splice = splice, .encode = encode } };
         return self;
     }
     fn encode(ptr: *anyopaque, pixels: []const f32, grids: []const shared.Grid, out: u64) anyerror!void {
         const self: *Vision = @ptrCast(@alignCast(ptr));
         try (self.tower orelse return error.FollowerCannotEncode).encode(pixels, grids, out);
     }
+    pub fn shedTower(v: *Vision) void {
+        if (v.tower) |t| {
+            t.deinit();
+            v.tower = null;
+        }
+    }
+    pub fn ensureTower(v: *Vision) !void {
+        if (v.tower != null or v.rank != 0) return;
+        const t = try shared.Tower.load(v.a, v.io, v.encoder.driver, v.encoder.stream, v.dir, v.encoder.config);
+        v.tower = t;
+        v.encoder.splice = try t.mod.function("tf_qv_splice");
+    }
     pub fn deinit(v: *Vision) void {
         if (v.tower) |t| t.deinit();
         if (v.module) |*m| m.unload();
+        v.a.free(v.dir);
         v.a.destroy(v);
     }
     pub fn prepare(v: *Vision, a: std.mem.Allocator, bytes: []const u8, max_tokens: u32) !struct {

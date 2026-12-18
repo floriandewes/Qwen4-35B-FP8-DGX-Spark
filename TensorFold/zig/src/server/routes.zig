@@ -186,6 +186,14 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     conn.lease = if (entered.held.lease) |*lease| lease else null; // n choices count each against the caps
     defer conn.lease = null;
     if (entered.refusal) |refusal| return refuse(conn, a, is_anthropic, refusal);
+    @import("flash_park.zig").prepare(srv, a) catch |err| {
+        discardBody(conn, a);
+        const msg = if (err == error.Parked)
+            "{\"error\":{\"message\":\"model is parked\",\"type\":\"server_error\"}}"
+        else
+            "{\"error\":{\"message\":\"peer park or weight reload failed; retry\",\"type\":\"server_error\"}}";
+        return conn.sendJsonWith(503, msg, &.{.{ "Retry-After", "5" }});
+    };
     if (std.mem.eql(u8, route, "/v1/audio/speech")) return speech.post(srv, conn, a) catch {};
     if (is_voices) return voice_routes.post(srv, conn, a);
     if (is_images) return images.post(srv, conn, a) catch {};

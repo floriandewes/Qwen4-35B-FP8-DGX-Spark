@@ -151,7 +151,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     if (own.ranks) |r| try load_cache.finishAfter(.{ r, std.math.maxInt(u64) }, ranks.Session.room) else load_cache.finish();
     // the weights are in: the n-gram table into the page cache behind them, so the first prompt finds its rows in RAM
     if (own.engine.weights) own.engine.ngram.warm();
-    @import("engine_api").flash_park.bind(.{ .ctx = own, .resident = F.parkResident, .shed = F.parkShed });
+    @import("engine_api").flash_park.bind(.{ .ctx = own, .resident = F.parkResident, .shed = F.parkShed, .restore = F.parkRestore });
     var facts = own.facts();
     if (own.head != null) facts.draft_kv = .{ .bytes = 2 * @import("cuda_seq_bytes.zig").kvBytes(window, .full), .dtype = if (o.kv8) .fp8 else .bf16, .scope = .stream_limit };
     return .{
