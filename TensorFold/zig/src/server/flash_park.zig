@@ -149,14 +149,23 @@ pub fn prepare(srv: *Server, a: Allocator) !void {
     try ops.restore(ops.ctx);
 }
 
+pub fn writeMetrics(w: *std.Io.Writer) !void {
+    const ops = park.current() orelse return;
+    const is_res = ops.resident(ops.ctx);
+    const parked: u32 = if (is_res) 0 else 1;
+    const mask: u32 = if (is_res) 1 else 0;
+    try w.print("# HELP tensorfold:parked 1 when model weights are parked (shed from GPU), 0 when resident.\n# TYPE tensorfold:parked gauge\ntensorfold:parked {d}\n# HELP tensorfold:resident_mask Bitmask of resident TP ranks (0 when parked).\n# TYPE tensorfold:resident_mask gauge\ntensorfold:resident_mask {d}\n", .{ parked, mask });
+}
+
 pub fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (!authorized(conn)) return refuse(conn);
     const ops = park.current() orelse {
         conn.sendJson(404, "{\"error\":{\"message\":\"unknown path /admin/resident\"}}");
         return;
     };
-    const mask: u32 = if (ops.resident(ops.ctx)) 1 else 0;
-    const body = std.fmt.allocPrint(a, "{{\"resident_mask\":{d},\"generating\":{d},\"lock\":false}}", .{ mask, srv.generating.load(.seq_cst) }) catch return;
+    const is_res = ops.resident(ops.ctx);
+    const mask: u32 = if (is_res) 1 else 0;
+    const body = std.fmt.allocPrint(a, "{{\"resident_mask\":{d},\"parked\":{s},\"generating\":{d},\"lock\":false}}", .{ mask, if (is_res) "false" else "true", srv.generating.load(.seq_cst) }) catch return;
     conn.sendJson(200, body);
 }
 
