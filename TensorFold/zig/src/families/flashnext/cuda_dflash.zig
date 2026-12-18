@@ -32,8 +32,8 @@ pub const Host = struct {
     arena: cuda.DeviceBuffer,
     arena_at: usize = 0,
     glue: *const Glue,
-    /// The target's embedding rows [vocab, dims] bf16 on the device.
-    table: u64,
+    /// The target engine, queried dynamically for its BF16 embedding rows across park/restore reloads.
+    engine: *prompt.Engine,
     ring_rows: usize,
 
     pub fn alloc(e: *Host, bytes: usize) !u64 {
@@ -52,7 +52,7 @@ pub const Host = struct {
 
     /// Token rows of the target's embedding, one stream each.
     pub fn embed(e: *Host, ids: u64, out: u64, rows: usize, _: u64) !void {
-        try e.glue.embedDense(e.stream, ids, e.table, out, wt.dims, 1, rows);
+        try e.glue.embedDense(e.stream, ids, e.engine.model().table_w, out, wt.dims, 1, rows);
     }
 
     pub fn tapRows(e: *const Host) usize {
@@ -182,7 +182,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, engine: *prompt.Engine, stream: 
         .mods = mods,
         .arena = arena,
         .glue = glue,
-        .table = model.table_w,
+        .engine = engine,
         .ring_rows = ring_rows,
     };
     {

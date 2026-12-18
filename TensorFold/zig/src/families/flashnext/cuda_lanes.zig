@@ -395,7 +395,10 @@ pub fn Namespace(comptime Tri: type) type {
 
         /// The checkpoint, vision tower, MTP head, DFlash2 drafter and KV pool, if a park skipped them.
         pub fn ensure(self: *Cuda) !void {
-            if (!self.engine.weights) try self.engine.loadWeights();
+            if (!self.engine.weights) {
+                try self.engine.loadWeights();
+                self.engine.ngram.warm();
+            }
             if (self.vision) |v| try v.ensureTower();
             if (self.want_head and self.head == null) {
                 self.head = try mtp.Head.init(self.gpa, self.engine.io, self.engine.driver, &self.stream, self.engine.model_dir, self.engine.widths);
@@ -445,8 +448,9 @@ pub fn Namespace(comptime Tri: type) type {
             if (self.kv.pool) |pool| pool.deinit();
             self.kv.pool = null;
             self.kv.head = null;
+            const parts_on = self.parts.on;
             self.parts.deinit(self.gpa);
-            self.parts = .{};
+            self.parts = .{ .on = parts_on };
             if (self.vision) |v| v.shedTower();
             self.engine.shedWeights();
         }
