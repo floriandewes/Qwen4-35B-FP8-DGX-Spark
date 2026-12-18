@@ -39,7 +39,7 @@ test "Flash Next strict env: the table holds all 67 settings: 42 switches, 15 in
         try t.expect(std.mem.startsWith(u8, r.name, "TF_FLASHNEXT_") or std.mem.startsWith(u8, r.name, "FZ_") or std.mem.eql(u8, r.name, "TENSORFOLD_CHECKPOINT_SHA256"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 42, 15, 4, 6 }, counts);
+    try t.expectEqual([4]usize{ 44, 16, 4, 7 }, counts);
 }
 
 test "Flash Next strict env: unset reads the caller default and every row keeps its blank contract" {

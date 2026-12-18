@@ -34,6 +34,15 @@ HF_CACHE="${HF_CACHE:-$HOME/models/hf}"
 MODEL_DIR="${MODEL_DIR:-}"
 STATE_DIR="${STATE_DIR:-./.state}"
 
+# Pre-packed per-rank .tfrank GPU weight slabs (parallel O_DIRECT + 128 MiB pinned ring).
+# Defaults to ${SNAPSHOT_DIR}.tfrank beside the model directory; override RANK_PACK_DIR in .env
+# (e.g. $HOME/.cache/qwen4-tensorfold/qwen4-35b-fp8.tfrank) to place packs on fast internal NVMe.
+RANK_PACK="${RANK_PACK:-1}"
+RANK_PACK_DIR="${RANK_PACK_DIR:-}"
+RANK_PACK_WRITE="${RANK_PACK_WRITE:-1}"
+RANK_PACK_THREADS="${RANK_PACK_THREADS:-8}"
+RANK_PACK_VERIFY="${RANK_PACK_VERIFY:-0}"
+
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8891}"
 

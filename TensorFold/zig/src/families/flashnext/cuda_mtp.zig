@@ -292,49 +292,81 @@ pub const Head = struct {
         const h = try gpa.create(Head);
         errdefer gpa.destroy(h);
         h.gpa = gpa;
-        var store = try wt.Store.open(gpa, io, dir);
-        defer store.deinit();
-        try store.detectNorms();
-        var buf: [120]u8 = undefined;
-        const ne = try store.normScale(gpa, try store.tensor("language_model.mtp.pre_fc_norm_embedding.weight"));
-        defer gpa.free(ne);
-        const nh = try store.normScale(gpa, try store.tensor("language_model.mtp.pre_fc_norm_hidden.weight"));
-        defer gpa.free(nh);
-        if (ne.len != dims or nh.len != wide) return error.UnexpectedTensor;
-        h.norm_e = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(ne));
-        errdefer h.norm_e.free();
-        h.norm_h = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(nh));
-        errdefer h.norm_h.free();
-        h.fc_e = try fc(gpa, driver, &store, &buf, "language_model.mtp.fc_embedding");
-        errdefer h.fc_e.free();
-        h.fc_h = try fc(gpa, driver, &store, &buf, "language_model.mtp.fc_hidden");
-        errdefer h.fc_h.free();
-        h.mixer = try wt.loadHc(gpa, driver, &store, "language_model.mtp.hyper_connection_mixer", false);
-        errdefer h.mixer.free();
-        {
-            var pack_mod = try cuda.Module.load(driver, cuda.kernels.experts_pack);
-            defer pack_mod.unload();
-            const pack_fn = try pack_mod.function(wt.pack_symbol);
-            h.layer = try load.loadLayerAt(gpa, driver, stream, &store, pack_fn, "language_model.mtp.layers.0", false, false);
-        }
-        store.dropStaging(); // the head's experts are on the device
-        errdefer h.layer.free(gpa);
-        // the MTP layer: the main layers' top-k (config.json gives it none) and the shared width its own tensor has
-        if (h.layer.native_experts) |moe| if (engine_widths.mtp(main, moe.shared_width) == null) {
-            std.log.err("flashnext: mtp.layers.0.mlp.shared_expert.gate_proj has {d} rows; neither the main layers' width nor the routed width", .{moe.shared_width});
-            return error.UnexpectedTensor;
-        };
-        const ids = try draftIds(gpa);
-        defer gpa.free(ids);
         const head_load = @import("cuda_mtp_load.zig");
         const role = try head_load.mode();
-        const head_t = try store.tensor("language_model.lm_head.weight");
-        const dense_head = head_t.dtype == .bf16 or (head_t.dtype == .u32 and head_t.rank == 2 and head_t.dim(1) == dims / 4);
-        h.artifact = try proposal.legacy.artifact(gpa, ids, .{ .vocab = vocab, .hidden = dims, .format = if (dense_head) "bf16" else "affine4", .group = if (dense_head) 0 else 32, .scale_recipe = if (dense_head) @tagName(role) else "stored affine4 group32" });
+        const rank_pack = @import("cuda_rank_pack.zig");
+        const packed_mtp = rank_pack.tryLoadMtp(gpa, io, driver, stream, dir, main, role) catch |err| blk: {
+            std.log.warn("flashnext rank-pack: mtp load failed ({s}); falling back to safetensors", .{@errorName(err)});
+            break :blk null;
+        };
+        var dense_head: bool = false;
+        if (packed_mtp) |pm| {
+            h.norm_e = pm.norm_e;
+            h.norm_h = pm.norm_h;
+            h.fc_e = pm.fc_e;
+            h.fc_h = pm.fc_h;
+            h.mixer = pm.mixer;
+            h.layer = pm.layer;
+            h.draft = pm.draft;
+            dense_head = pm.dense_head;
+            const ids = try draftIds(gpa);
+            defer gpa.free(ids);
+            h.artifact = try proposal.legacy.artifact(gpa, ids, .{ .vocab = vocab, .hidden = dims, .format = if (dense_head) "bf16" else "affine4", .group = if (dense_head) 0 else 32, .scale_recipe = if (dense_head) @tagName(role) else "stored affine4 group32" });
+            h.ids = h.artifact.ids();
+            h.service = try lanes.proposal_head.Service.legacy(gpa, &h.artifact);
+        } else {
+            var store = try wt.Store.open(gpa, io, dir);
+            defer store.deinit();
+            try store.detectNorms();
+            var buf: [120]u8 = undefined;
+            const ne = try store.normScale(gpa, try store.tensor("language_model.mtp.pre_fc_norm_embedding.weight"));
+            defer gpa.free(ne);
+            const nh = try store.normScale(gpa, try store.tensor("language_model.mtp.pre_fc_norm_hidden.weight"));
+            defer gpa.free(nh);
+            if (ne.len != dims or nh.len != wide) return error.UnexpectedTensor;
+            h.norm_e = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(ne));
+            errdefer h.norm_e.free();
+            h.norm_h = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(nh));
+            errdefer h.norm_h.free();
+            h.fc_e = try fc(gpa, driver, &store, &buf, "language_model.mtp.fc_embedding");
+            errdefer h.fc_e.free();
+            h.fc_h = try fc(gpa, driver, &store, &buf, "language_model.mtp.fc_hidden");
+            errdefer h.fc_h.free();
+            h.mixer = try wt.loadHc(gpa, driver, &store, "language_model.mtp.hyper_connection_mixer", false);
+            errdefer h.mixer.free();
+            {
+                var pack_mod = try cuda.Module.load(driver, cuda.kernels.experts_pack);
+                defer pack_mod.unload();
+                const pack_fn = try pack_mod.function(wt.pack_symbol);
+                h.layer = try load.loadLayerAt(gpa, driver, stream, &store, pack_fn, "language_model.mtp.layers.0", false, false);
+            }
+            store.dropStaging(); // the head's experts are on the device
+            errdefer h.layer.free(gpa);
+            // the MTP layer: the main layers' top-k (config.json gives it none) and the shared width its own tensor has
+            if (h.layer.native_experts) |moe| if (engine_widths.mtp(main, moe.shared_width) == null) {
+                std.log.err("flashnext: mtp.layers.0.mlp.shared_expert.gate_proj has {d} rows; neither the main layers' width nor the routed width", .{moe.shared_width});
+                return error.UnexpectedTensor;
+            };
+            const ids = try draftIds(gpa);
+            defer gpa.free(ids);
+            const head_t = try store.tensor("language_model.lm_head.weight");
+            dense_head = head_t.dtype == .bf16 or (head_t.dtype == .u32 and head_t.rank == 2 and head_t.dim(1) == dims / 4);
+            h.artifact = try proposal.legacy.artifact(gpa, ids, .{ .vocab = vocab, .hidden = dims, .format = if (dense_head) "bf16" else "affine4", .group = if (dense_head) 0 else 32, .scale_recipe = if (dense_head) @tagName(role) else "stored affine4 group32" });
+            errdefer h.artifact.deinit();
+            h.ids = h.artifact.ids();
+            h.service = try lanes.proposal_head.Service.legacy(gpa, &h.artifact);
+            h.draft = try head_load.draft(gpa, driver, &store, &h.artifact, role);
+            errdefer h.draft.free();
+            rank_pack.saveMtp(gpa, io, driver, stream, dir, main, role, dense_head, h.norm_e, h.norm_h, h.fc_e, h.fc_h, h.mixer, h.layer, h.draft) catch |err|
+                std.log.warn("flashnext rank-pack: mtp save failed ({s})", .{@errorName(err)});
+        }
+        errdefer h.norm_e.free();
+        errdefer h.norm_h.free();
+        errdefer h.fc_e.free();
+        errdefer h.fc_h.free();
+        errdefer h.mixer.free();
+        errdefer h.layer.free(gpa);
         errdefer h.artifact.deinit();
-        h.ids = h.artifact.ids();
-        h.service = try lanes.proposal_head.Service.legacy(gpa, &h.artifact);
-        h.draft = try head_load.draft(gpa, driver, &store, &h.artifact, role);
         errdefer h.draft.free();
         h.module = try cuda.Module.load(driver, cuda.kernels.flashnext_mtp);
         errdefer h.module.unload();

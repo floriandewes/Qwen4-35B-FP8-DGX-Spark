@@ -216,6 +216,11 @@ pub const Engine = struct {
     /// Upload the checkpoint. A parked boot calls this on the first completion, not at open.
     pub fn loadWeights(e: *Engine) !void {
         if (e.weights) return;
+        const rank_pack = @import("cuda_rank_pack.zig");
+        if (rank_pack.tryLoadEngine(e) catch |err| blk: {
+            std.log.warn("flashnext rank-pack: load failed ({s}); falling back to safetensors", .{@errorName(err)});
+            break :blk false;
+        }) return;
         const gpa = e.gpa;
         const io = e.io;
         const driver = e.driver;
@@ -286,6 +291,7 @@ pub const Engine = struct {
         e.ngram = try ple.Ngram.init(gpa, io, e.model_dir);
         errdefer e.ngram.deinit();
         e.weights = true;
+        rank_pack.saveEngine(e) catch |err| std.log.warn("flashnext rank-pack: save failed ({s})", .{@errorName(err)});
         if (e.park_boot) std.log.info("flashnext: weights loaded for a completion", .{});
     }
 

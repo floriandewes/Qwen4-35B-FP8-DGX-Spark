@@ -157,6 +157,15 @@ else
 fi
 [[ -n "$SNAPSHOT_DIR" && -f "$SNAPSHOT_DIR/config.json" ]] || die "Model $MODEL_ID not found in $HF_CACHE or $HOME/models/hf/${MODEL_ID##*/}. Run: hf download $MODEL_ID (or set MODEL_DIR=/path/to/model)"
 
+if [[ "${RANK_PACK:-1}" == "1" ]]; then
+  if [[ -z "${RANK_PACK_DIR:-}" ]]; then
+    RANK_PACK_DIR="${SNAPSHOT_DIR%/}.tfrank"
+  fi
+  if (( ! DRY )); then
+    mkdir -p "$RANK_PACK_DIR"
+  fi
+fi
+
 EXTRA_MOUNTS=()
 if [[ "$SNAPSHOT_DIR" == "$HF_CACHE/"* ]]; then
   REL_MODEL_PATH="${SNAPSHOT_DIR#$HF_CACHE/}"
@@ -262,6 +271,15 @@ DOCKER_CMD=(
   -e "TF_FLASHNEXT_CHUNK=$CHUNK"
   -e "TENSORFOLD_PREFILL_SHARE=$PREFILL_SHARE"
 )
+if [[ "${RANK_PACK:-1}" == "1" ]]; then
+  DOCKER_CMD+=(
+    -v "$RANK_PACK_DIR:/rankpack:rw"
+    -e "TF_FLASHNEXT_RANK_PACK=/rankpack"
+    -e "TF_FLASHNEXT_RANK_PACK_WRITE=${RANK_PACK_WRITE:-1}"
+    -e "TF_FLASHNEXT_RANK_PACK_THREADS=${RANK_PACK_THREADS:-8}"
+    -e "TF_FLASHNEXT_RANK_PACK_VERIFY=${RANK_PACK_VERIFY:-0}"
+  )
+fi
 if [[ -n "${PREFILL_BUDGET:-}" ]]; then
   DOCKER_CMD+=(-e "TENSORFOLD_PREFILL_BUDGET=$PREFILL_BUDGET")
 fi
